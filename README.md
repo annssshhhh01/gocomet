@@ -1,17 +1,24 @@
 # Cargo Procurement Settlement API
 
-This service is built with Python 3.10+ (the `str | None` union syntax requires 3.10 minimum) and FastAPI. It exposes a single POST endpoint `/create-settlement` that calculates a commodity procurement settlement plan, including margin, profit, total payable, and a monthly installment schedule with due dates.
+This project implements a backend service for Cargo Procurement Settlement 
+using FastAPI in Python 3.10+. The API accepts commodity procurement details, 
+applies category-based service margins with optional promotional adjustments, 
+calculates the total payable amount, and generates a monthly installment 
+schedule with correct rounding and date handling. The implementation ensures 
+strict adherence to the provided specification, including input validation, 
+error handling (mapped to HTTP 400), and idempotency support via the 
+Idempotency-Key header.
 
 ## Requirements
-- Python 3.10+
-- pip
+- Python 3.10+ (str | None union syntax requires 3.10 minimum)
 
 ## Setup & Run
 
-Install dependencies:
-pip install -r requirements.txt
+1. Install dependencies:
+   pip install -r requirements.txt
 
-Start the server:
-uvicorn main:app --reload
+2. Run the server:
+   python -m uvicorn main:app --reload
 
-The API will be available at http://127.0.0.1:8000. Interactive docs at http://127.0.0.1:8000/docs.
+3. Access API docs:
+   http://127.0.0.1:8000/docs
