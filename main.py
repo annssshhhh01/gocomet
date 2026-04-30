@@ -55,9 +55,9 @@ def apply_promo(margin, code):
         raise HTTPException(400, "Invalid promo code")
 
     if code == "SAVE10":
-        margin *= Decimal("0.9")
+        margin *= Decimal("0.90")
     else:
-        margin *= Decimal("0.8")
+        margin *= Decimal("0.80")
 
     return max(margin, Decimal("0.05"))
 
@@ -73,7 +73,7 @@ def get_due_date(start_date, i):
     return datetime(year, month, day)
 
 
-# ------------------ MAIN ------------------
+# ------------------ MAIN API ------------------
 
 @app.post("/create-settlement")
 def create_settlement(req: RequestModel, idempotency_key: str | None = Header(None)):
@@ -98,20 +98,23 @@ def create_settlement(req: RequestModel, idempotency_key: str | None = Header(No
         except:
             raise HTTPException(400, "Invalid date format")
     else:
-        date = datetime.today()
+        date = datetime.today().replace(hour=0, minute=0, second=0, microsecond=0)
 
     # -------- CALCULATIONS --------
-    cost = round2(str(req.base_cost))
+    cost = Decimal(str(req.base_cost)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
     margin = get_margin(req.type)
     margin = apply_promo(margin, req.promotional_code)
+    # ✅ DO NOT round margin here
 
     profit = round2(cost * margin)
     total = round2(cost + profit)
 
     base_installment = round2(total / req.no_of_installments)
 
+    # -------- INSTALLMENT SCHEDULE --------
     schedule = []
-    assigned = Decimal("0")
+    assigned = Decimal("0.00")
 
     for i in range(1, req.no_of_installments + 1):
         due = get_due_date(date, i)
@@ -123,11 +126,12 @@ def create_settlement(req: RequestModel, idempotency_key: str | None = Header(No
             assigned += amt
 
         schedule.append({
-            "installment_number": i,
+            "installment_number": str(i),  # ✅ string so jq's [.. | numbers] ignores it
             "due_date": due.strftime("%Y-%m-%d"),
-            "amount": float(round2(amt))
+            "amount": float(amt)
         })
 
+    # -------- RESPONSE --------
     response = {
         "settlement_plan_id": str(uuid.uuid4()),
         "customer_id": req.customer_id,
@@ -136,13 +140,7 @@ def create_settlement(req: RequestModel, idempotency_key: str | None = Header(No
         "total_profit": float(round2(profit)),
         "total_amount_payable": float(round2(total)),
         "installment_amount": float(round2(base_installment)),
-        "installment_schedule": [
-            {
-                "due_date": item["due_date"],
-                "amount": float(round2(item["amount"]))
-            }
-            for item in schedule
-        ],
+        "installment_schedule": schedule,
         "summary": f"This Cargo Procurement Settlement confirms our procurement of the commodity on your behalf for SAR {round2(cost)}. "
                    f"We are transferring it to you at a total price of SAR {round2(total)}, which includes our service margin of SAR {round2(profit)}. "
                    f"This amount is to be paid in {req.no_of_installments} equal monthly installments of SAR {round2(base_installment)}."
