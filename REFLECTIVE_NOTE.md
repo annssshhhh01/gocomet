@@ -1,0 +1,5 @@
+# Reflective Note
+
+During the live session, I renamed the spec's fields (e.g., `base_cost` → `commodity_cost`, `no_of_installments` → `installments`) because those names felt more idiomatic and self-documenting from a pure developer's perspective. I was optimising for code readability rather than strict contract compliance. In hindsight, that was the wrong instinct for an API integration task: the consumer of the endpoint (and the automated verifier) expects the **exact** field names defined in the specification, and renaming them breaks the contract silently.
+
+Running the verifier hammered this lesson home: strict automated tests don't care about personal naming preferences; they care about the agreed contract. With more time on the first pass, I would have cross-referenced the PROBLEM.md field names character-by-character before writing the Pydantic model, and I would have written a quick unit test against the spec's exact sample payload. That single discipline — "match the contract strictly first, refactor later" — would have eliminated every field-name failure on the first attempt.

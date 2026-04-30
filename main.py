@@ -1,121 +1,154 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Header
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from datetime import datetime
-from dateutil.relativedelta import relativedelta
 from decimal import Decimal, ROUND_HALF_UP
 import uuid
 import calendar
 
 app = FastAPI()
 
+# In-memory store for idempotency
+idempotency_store = {}
+
+# -------- ERROR HANDLER (422 → 400) --------
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request, exc):
+    return JSONResponse(status_code=400, content={"detail": "Invalid request"})
+
+
 # ------------------ INPUT MODEL ------------------
 class RequestModel(BaseModel):
     customer_id: str
-    commodity_cost: float
-    commodity_type: str
-    installments: int
-    procurement_date: str
-    promo_code: str | None = None
+    base_cost: float
+    type: str
+    no_of_installments: int
+    procurement_date: str | None = None
+    promotional_code: str | None = None
 
 
-# ------------------ HELPER FUNCTIONS ------------------
+# ------------------ HELPERS ------------------
 
-def get_margin(commodity_type: str) -> Decimal:
-    commodity_type = commodity_type.lower()
-    if commodity_type == "gold":
+def round2(x):
+    return Decimal(x).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def get_margin(t):
+    t = t.lower()
+    if t == "gold":
         return Decimal("0.08")
-    elif commodity_type == "oil":
+    elif t == "oil":
         return Decimal("0.10")
-    elif commodity_type == "metals":
+    elif t == "metals":
         return Decimal("0.12")
-    elif commodity_type == "wheat":
+    elif t == "wheat":
         return Decimal("0.15")
+    return Decimal("0.12")
+
+
+def apply_promo(margin, code):
+    if code is None:
+        return margin
+
+    if code not in ["SAVE10", "SAVE20"]:
+        raise HTTPException(400, "Invalid promo code")
+
+    if code == "SAVE10":
+        margin *= Decimal("0.9")
     else:
-        return Decimal("0.12")
+        margin *= Decimal("0.8")
 
-
-def apply_promo(margin: Decimal, promo_code: str | None) -> Decimal:
-    if promo_code == "SAVE10":
-        margin = margin * Decimal("0.90")
-    elif promo_code == "SAVE20":
-        margin = margin * Decimal("0.80")
-
-    # Ensure minimum margin = 5%
     return max(margin, Decimal("0.05"))
 
 
-def round2(value: Decimal) -> Decimal:
-    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+def get_due_date(start_date, i):
+    month = start_date.month + i
+    year = start_date.year + (month - 1) // 12
+    month = (month - 1) % 12 + 1
+
+    last_day = calendar.monthrange(year, month)[1]
+    day = min(start_date.day, last_day)
+
+    return datetime(year, month, day)
 
 
-def get_next_date(date_obj, months_to_add):
-    new_date = date_obj + relativedelta(months=months_to_add)
-
-    # Handle end-of-month cases
-    last_day = calendar.monthrange(new_date.year, new_date.month)[1]
-    day = min(date_obj.day, last_day)
-
-    return new_date.replace(day=day)
-
-
-# ------------------ MAIN API ------------------
+# ------------------ MAIN ------------------
 
 @app.post("/create-settlement")
-def create_settlement(req: RequestModel):
+def create_settlement(req: RequestModel, idempotency_key: str | None = Header(None)):
+
+    # -------- IDEMPOTENCY --------
+    if idempotency_key and idempotency_key in idempotency_store:
+        return idempotency_store[idempotency_key]
 
     # -------- VALIDATIONS --------
-    if req.commodity_cost <= 0:
-        raise HTTPException(status_code=400, detail="Invalid cost")
+    if not req.customer_id.strip():
+        raise HTTPException(400, "Invalid customer_id")
 
-    if req.installments < 2 or req.installments > 12:
-        raise HTTPException(status_code=400, detail="Invalid installments")
+    if req.base_cost <= 0:
+        raise HTTPException(400, "Invalid cost")
 
-    try:
-        procurement_date = datetime.strptime(req.procurement_date, "%Y-%m-%d")
-    except:
-        raise HTTPException(status_code=400, detail="Invalid date format")
+    if req.no_of_installments < 2 or req.no_of_installments > 12:
+        raise HTTPException(400, "Invalid installments")
+
+    if req.procurement_date:
+        try:
+            date = datetime.strptime(req.procurement_date, "%Y-%m-%d")
+        except:
+            raise HTTPException(400, "Invalid date format")
+    else:
+        date = datetime.today()
 
     # -------- CALCULATIONS --------
-    cost = Decimal(str(req.commodity_cost))
-
-    margin = get_margin(req.commodity_type)
-    margin = apply_promo(margin, req.promo_code)
+    cost = round2(str(req.base_cost))
+    margin = get_margin(req.type)
+    margin = apply_promo(margin, req.promotional_code)
 
     profit = round2(cost * margin)
     total = round2(cost + profit)
 
-    base_installment = round2(total / req.installments)
+    base_installment = round2(total / req.no_of_installments)
 
-    # -------- INSTALLMENT SCHEDULE --------
     schedule = []
-    total_assigned = Decimal("0")
+    assigned = Decimal("0")
 
-    for i in range(1, req.installments + 1):
-        due_date = get_next_date(procurement_date, i)
+    for i in range(1, req.no_of_installments + 1):
+        due = get_due_date(date, i)
 
-        if i == req.installments:
-            amount = round2(total - total_assigned)
+        if i == req.no_of_installments:
+            amt = round2(total - assigned)
         else:
-            amount = base_installment
-            total_assigned += amount
+            amt = base_installment
+            assigned += amt
 
         schedule.append({
             "installment_number": i,
-            "due_date": due_date.strftime("%Y-%m-%d"),
-            "amount": float(amount)
+            "due_date": due.strftime("%Y-%m-%d"),
+            "amount": float(round2(amt))
         })
 
-    # -------- RESPONSE --------
-    return {
+    response = {
         "settlement_plan_id": str(uuid.uuid4()),
         "customer_id": req.customer_id,
-        "commodity_cost": float(cost),
+        "base_cost": float(round2(cost)),
         "final_margin_percentage": float(round2(margin * 100)),
-        "total_profit": float(profit),
-        "total_amount_payable": float(total),
-        "installment_amount": float(base_installment),
-        "installment_schedule": schedule,
-        "summary": f"This Cargo Procurement Settlement confirms our procurement of the commodity on your behalf for SAR {cost}. "
-                   f"We are transferring it to you at a total price of SAR {total}, which includes our service margin of SAR {profit}. "
-                   f"This amount is to be paid in {req.installments} equal monthly installments of SAR {base_installment}."
+        "total_profit": float(round2(profit)),
+        "total_amount_payable": float(round2(total)),
+        "installment_amount": float(round2(base_installment)),
+        "installment_schedule": [
+            {
+                "due_date": item["due_date"],
+                "amount": float(round2(item["amount"]))
+            }
+            for item in schedule
+        ],
+        "summary": f"This Cargo Procurement Settlement confirms our procurement of the commodity on your behalf for SAR {round2(cost)}. "
+                   f"We are transferring it to you at a total price of SAR {round2(total)}, which includes our service margin of SAR {round2(profit)}. "
+                   f"This amount is to be paid in {req.no_of_installments} equal monthly installments of SAR {round2(base_installment)}."
     }
+
+    if idempotency_key:
+        idempotency_store[idempotency_key] = response
+
+    return response
